@@ -1,0 +1,16 @@
+plugins:
+  enabled: true
+  dir: plugins
+  configs:
+    disable-stream:
+      enabled: true
+      priority: 0
+      rules:
+        - provider: gemini
+          models: ["my-gemini-*"]
+        - provider: vertex
+          models: ["my-vertex-*"]
+        - provider: claude
+          models: ["my-claude-*"]
+        - provider: openai-compatible-gateway
+          models: ["my-chat-alias"]

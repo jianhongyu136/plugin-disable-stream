@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.goos }}-${{ matrix.goarch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            goos: linux
+            goarch: amd64
+            extension: so
+            shell: bash
+          - runner: ubuntu-24.04-arm
+            goos: linux
+            goarch: arm64
+            extension: so
+            shell: bash
+          - runner: windows-latest
+            goos: windows
+            goarch: amd64
+            extension: dll
+            shell: 'msys2 {0}'
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    env:
+      CGO_ENABLED: '1'
+      CC: gcc
+      PLUGIN_FILENAME: disable-stream-${{ matrix.goos }}-${{ matrix.goarch }}.${{ matrix.extension }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          architecture: ${{ matrix.goarch }}
+
+      - name: Install Windows GCC
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          path-type: inherit
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Test without CGO
+        env:
+          CGO_ENABLED: '0'
+        run: go test -mod=readonly -count=1 ./...
+
+      - name: Vet and race test native plugin
+        run: |
+          set -e
+          go vet -mod=readonly ./...
+          go test -mod=readonly -race -count=1 ./...
+
+      - name: Build shared library
+        run: |
+          set -e
+          version=dev
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version="$GITHUB_REF_NAME"; fi
+          mkdir -p dist
+          go build -mod=readonly -trimpath -buildmode=c-shared \
+            -ldflags="-s -w -X main.pluginVersion=${version}" -o "dist/${PLUGIN_FILENAME}" .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PLUGIN_FILENAME }}
+          path: dist/${{ env.PLUGIN_FILENAME }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/disable-stream-linux-amd64.so
+            artifacts/disable-stream-linux-arm64.so
+            artifacts/disable-stream-windows-amd64.dll
